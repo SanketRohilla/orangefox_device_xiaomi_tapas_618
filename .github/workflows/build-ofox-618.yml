@@ -81,12 +81,20 @@ jobs:
           echo "FOX_DIR=$FOX_DIR" >> "$GITHUB_OUTPUT"
           echo "OUT_DIR=/opt/fox_out" >> "$GITHUB_OUTPUT"
 
-      - name: Sync OrangeFox 14.1 sources
+      - name: Sync OrangeFox 14.1 sources and prune .repo
         run: |
           set -euxo pipefail
           git clone --depth=1 https://gitlab.com/OrangeFox/sync.git /tmp/ofox_sync
           cd /tmp/ofox_sync
           bash ./orangefox_sync.sh --branch "${{ env.FOX_BRANCH_NUM }}" --path "${{ steps.paths.outputs.FOX_DIR }}"
+          # Free ~38-40 GB of git object cache no longer needed for building
+          rm -rf "${{ steps.paths.outputs.FOX_DIR }}/.repo"
+          # Provision 16 GB swap so Android 14 QPR3 soong_build does not OOM on 16 GB runners
+          sudo fallocate -l 16G /opt/swapfile
+          sudo chmod 600 /opt/swapfile
+          sudo mkswap /opt/swapfile
+          sudo swapon /opt/swapfile
+          free -h
           df -h / /mnt
 
       - name: Stage tapas 6.18.67 device tree and prebuilt kernel/modules
@@ -114,6 +122,7 @@ jobs:
           export OF_MAINTAINER=sanketrohilla
           export USE_CCACHE=0
           export LC_ALL=C
+          export GOGC=50
           export OUT_DIR="${{ steps.paths.outputs.OUT_DIR }}"
           set +u
           source build/envsetup.sh
@@ -121,7 +130,7 @@ jobs:
           REL_CFG="${REL_CFG:-ap2a}"
           echo "Using release config: $REL_CFG"
           lunch "twrp_tapas-${REL_CFG}-eng"
-          mka -j"$(nproc)" adbd recoveryimage
+          mka -j4 adbd recoveryimage
           df -h / /mnt
 
       - name: Package and verify recovery artifacts
