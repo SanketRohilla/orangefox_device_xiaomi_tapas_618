@@ -1,0 +1,148 @@
+name: Build Unofficial OrangeFox 14.1 (tapas 6.18.67)
+
+on:
+  workflow_dispatch:
+    inputs:
+      prebuilt_url:
+        description: "URL to prebuilt 6.18.67 Image + stripped .ko tarball"
+        required: true
+        default: "https://github.com/SanketRohilla/orangefox_device_xiaomi_tapas_618/releases/download/prebuilt-6.18.67/tapas-6.18.67-ofox-prebuilt.tar.gz"
+        type: string
+      fox_build_type:
+        description: "FOX_BUILD_TYPE label"
+        required: true
+        default: "Unofficial"
+        type: string
+
+env:
+  FOX_BRANCH_NUM: "14.1"
+  FOX_BUILD_DEVICE: "tapas"
+  OF_MAINTAINER: "sanketrohilla"
+
+jobs:
+  build-ofox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: Maximize runner disk space
+        run: |
+          set -euxo pipefail
+          df -h
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache /usr/share/swift /usr/local/.ghcup /usr/local/share/powershell /usr/local/share/chromium || true
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile || true
+          sudo docker system prune -af --volumes || true
+          sudo apt-get clean
+          df -h / /mnt
+
+      - name: Install build dependencies and repo tool
+        run: |
+          set -euxo pipefail
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+            bc bison build-essential ccache cpio curl flex g++-multilib gcc-multilib \
+            git git-lfs gnupg gperf imagemagick lib32ncurses-dev lib32readline-dev \
+            lib32z1-dev libelf-dev liblz4-tool libncurses-dev libncurses6 \
+            libsdl1.2-dev libssl-dev libxml2 libxml2-utils lzop pngcrush \
+            python3 python-is-python3 rsync schedtool squashfs-tools xsltproc \
+            zip zlib1g-dev zstd unzip xz-utils
+          # Compat symlinks for any prebuilt host binaries expecting lib*.so.5 on Ubuntu 24.04
+          if [ ! -e /usr/lib/x86_64-linux-gnu/libncurses.so.5 ] && [ -e /usr/lib/x86_64-linux-gnu/libncurses.so.6 ]; then
+            sudo ln -sf libncurses.so.6 /usr/lib/x86_64-linux-gnu/libncurses.so.5
+          fi
+          if [ ! -e /usr/lib/x86_64-linux-gnu/libtinfo.so.5 ] && [ -e /usr/lib/x86_64-linux-gnu/libtinfo.so.6 ]; then
+            sudo ln -sf libtinfo.so.6 /usr/lib/x86_64-linux-gnu/libtinfo.so.5
+          fi
+          sudo ldconfig
+          sudo curl -fsSL https://storage.googleapis.com/git-repo-downloads/repo -o /usr/local/bin/repo
+          sudo chmod +x /usr/local/bin/repo
+          git config --global user.name "sanketrohilla"
+          git config --global user.email "sanketrohilla@users.noreply.github.com"
+          git config --global color.ui false
+
+      - name: Checkout device tree
+        uses: actions/checkout@v4
+
+      - name: Prepare workspace paths across /mnt and /
+        id: paths
+        run: |
+          set -euxo pipefail
+          MNT_AVAIL=$(df -BG --output=avail /mnt | tail -n1 | tr -dc '0-9')
+          ROOT_AVAIL=$(df -BG --output=avail / | tail -n1 | tr -dc '0-9')
+          echo "Available space: /mnt=${MNT_AVAIL}G, /=${ROOT_AVAIL}G"
+          if [ "${MNT_AVAIL}" -ge 55 ]; then
+            FOX_DIR="/mnt/fox_14.1"
+          else
+            sudo mkdir -p /opt/fox_14.1 && sudo chown -R "$(id -u):$(id -g)" /opt/fox_14.1
+            FOX_DIR="/opt/fox_14.1"
+          fi
+          sudo mkdir -p "$FOX_DIR" /opt/fox_out
+          sudo chown -R "$(id -u):$(id -g)" "$FOX_DIR" /opt/fox_out
+          echo "FOX_DIR=$FOX_DIR" >> "$GITHUB_OUTPUT"
+          echo "OUT_DIR=/opt/fox_out" >> "$GITHUB_OUTPUT"
+
+      - name: Sync OrangeFox 14.1 sources
+        run: |
+          set -euxo pipefail
+          git clone --depth=1 https://gitlab.com/OrangeFox/sync.git /tmp/ofox_sync
+          cd /tmp/ofox_sync
+          bash ./orangefox_sync.sh --branch "${{ env.FOX_BRANCH_NUM }}" --path "${{ steps.paths.outputs.FOX_DIR }}"
+          df -h / /mnt
+
+      - name: Stage tapas 6.18.67 device tree and prebuilt kernel/modules
+        run: |
+          set -euxo pipefail
+          DT_DEST="${{ steps.paths.outputs.FOX_DIR }}/device/xiaomi/tapas"
+          rm -rf "$DT_DEST"
+          mkdir -p "$DT_DEST"
+          cp -a "${{ github.workspace }}/." "$DT_DEST/"
+          rm -rf "$DT_DEST/.git" "$DT_DEST/.github"
+          curl -fsSL "${{ inputs.prebuilt_url }}" -o /tmp/tapas-prebuilt.tar.gz
+          tar -xzf /tmp/tapas-prebuilt.tar.gz -C "$DT_DEST"
+          test -s "$DT_DEST/prebuilt/kernel"
+          test -s "$DT_DEST/prebuilt/vendor/lib/modules/1.1/ashmem.ko"
+          test -s "$DT_DEST/prebuilt/vendor/lib/modules/1.1/focaltech_fts_i2c.ko"
+          rm -f /tmp/tapas-prebuilt.tar.gz
+
+      - name: Build OrangeFox recoveryimage and flashable ZIP
+        run: |
+          set -eo pipefail
+          cd "${{ steps.paths.outputs.FOX_DIR }}"
+          export ALLOW_MISSING_DEPENDENCIES=true
+          export FOX_BUILD_DEVICE=tapas
+          export FOX_BUILD_TYPE="${{ inputs.fox_build_type }}"
+          export OF_MAINTAINER=sanketrohilla
+          export USE_CCACHE=0
+          export LC_ALL=C
+          export OUT_DIR="${{ steps.paths.outputs.OUT_DIR }}"
+          set +u
+          source build/envsetup.sh
+          source device/xiaomi/tapas/vendorsetup.sh
+          lunch twrp_tapas-eng
+          mka -j"$(nproc)" adbd recoveryimage
+          df -h / /mnt
+
+      - name: Package and verify recovery artifacts
+        run: |
+          set -euxo pipefail
+          PROD_OUT="${{ steps.paths.outputs.OUT_DIR }}/target/product/tapas"
+          ART_DIR="/tmp/ofox_release"
+          mkdir -p "$ART_DIR"
+          ls -lh "$PROD_OUT"
+          cp -v "$PROD_OUT/recovery.img" "$ART_DIR/recovery-ofox-6.18.67-tapas.img"
+          FOX_ZIP=$(ls -1t "$PROD_OUT"/OrangeFox-*.zip 2>/dev/null | head -n 1 || true)
+          if [ -n "$FOX_ZIP" ]; then
+            cp -v "$FOX_ZIP" "$ART_DIR/"
+          else
+            echo "::warning::No OrangeFox-*.zip found in $PROD_OUT; recovery.img captured."
+          fi
+          cd "$ART_DIR"
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Upload OrangeFox artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: OrangeFox-14.1-tapas-6.18.67
+          path: /tmp/ofox_release/*
+          if-no-files-found: error

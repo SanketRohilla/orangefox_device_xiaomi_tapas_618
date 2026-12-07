@@ -1,0 +1,6 @@
+prebuilt/kernel
+prebuilt/vendor/lib/modules/1.1/*.ko
+!prebuilt/vendor/lib/modules/1.1/.gitkeep
+*.img
+*.zip
+out/
