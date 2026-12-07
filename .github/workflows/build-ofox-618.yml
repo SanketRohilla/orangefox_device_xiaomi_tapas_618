@@ -117,8 +117,10 @@ jobs:
           export OUT_DIR="${{ steps.paths.outputs.OUT_DIR }}"
           set +u
           source build/envsetup.sh
-          source device/xiaomi/tapas/vendorsetup.sh
-          lunch twrp_tapas-eng
+          REL_CFG=$(ls -1 build/release/build_config/*.scl 2>/dev/null | xargs -r -n1 basename | sed 's/\.scl$//' | head -n 1)
+          REL_CFG="${REL_CFG:-ap2a}"
+          echo "Using release config: $REL_CFG"
+          lunch "twrp_tapas-${REL_CFG}-eng"
           mka -j"$(nproc)" adbd recoveryimage
           df -h / /mnt
 
