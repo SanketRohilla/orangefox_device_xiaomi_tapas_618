@@ -100,7 +100,9 @@ $(foreach p, $(BOARD_PARTITION_LIST), $(eval BOARD_$(p)IMAGE_FILE_SYSTEM_TYPE :=
 $(foreach p, $(BOARD_PARTITION_LIST), $(eval TARGET_COPY_OUT_$(p) := $(call to-lower, $(p))))
 
 BOARD_PARTITION_LIST += SYSTEM_DLKM
+BOARD_SYSTEM_DLKMIMAGE_FILE_SYSTEM_TYPE := erofs
 TARGET_COPY_OUT_SYSTEM_DLKM := system_dlkm
+BOARD_USERDATAIMAGE_FILE_SYSTEM_TYPE := f2fs
 
 # Filesystems
 TARGET_USERIMAGES_USE_EXT4    := true
@@ -109,6 +111,7 @@ TARGET_USES_MKE2FS            := true
 
 # Workaround for error copying vendor files to recovery ramdisk
 BOARD_VENDORIMAGE_FILE_SYSTEM_TYPE := ext4
+TARGET_COPY_OUT_VENDOR := vendor
 
 # Recovery
 TARGET_SYSTEM_PROP := \
