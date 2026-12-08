@@ -28,6 +28,7 @@ jobs:
         run: |
           set -euxo pipefail
           df -h / /mnt
+          sudo systemctl stop systemd-oomd systemd-oomd.socket 2>/dev/null || true
           sudo rm -rf \
             /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache \
             /usr/share/swift /usr/local/.ghcup /usr/local/share/powershell \
@@ -40,7 +41,6 @@ jobs:
           sudo rm -f /mnt/swapfile /opt/swapfile || true
           sudo docker system prune -af --volumes || true
           sudo apt-get clean
-          sudo fstrim -av || true
           for pid in $(pgrep -f "Runner\.(Listener|Worker)" || true); do
             echo -1000 | sudo tee "/proc/$pid/oom_score_adj" >/dev/null || true
             sudo renice -n -15 -p "$pid" >/dev/null 2>&1 || true
@@ -80,59 +80,54 @@ jobs:
         id: paths
         run: |
           set -euxo pipefail
-          MNT_AVAIL=$(df -BG --output=avail /mnt | tail -n1 | tr -dc '0-9')
-          ROOT_AVAIL=$(df -BG --output=avail / | tail -n1 | tr -dc '0-9')
-          echo "Pre-sync free space: /mnt=${MNT_AVAIL}G, /=${ROOT_AVAIL}G"
-          if [ "${MNT_AVAIL}" -ge "${ROOT_AVAIL}" ]; then
-            FOX_DIR="/mnt/fox_14.1"
-          else
-            FOX_DIR="/opt/fox_14.1"
-          fi
-          sudo mkdir -p "$FOX_DIR"
-          sudo chown -R "$(id -u):$(id -g)" "$FOX_DIR"
+          FOX_DIR="/mnt/fox_14.1"
+          OUT_DIR="/mnt/fox_out"
+          sudo mkdir -p "$FOX_DIR" "$OUT_DIR"
+          sudo chown -R "$(id -u):$(id -g)" "$FOX_DIR" "$OUT_DIR"
           echo "FOX_DIR=$FOX_DIR" >> "$GITHUB_OUTPUT"
+          echo "OUT_DIR=$OUT_DIR" >> "$GITHUB_ENV"
 
-      - name: Sync OrangeFox 14.1, prune .repo, and balance OUT_DIR + swap
+      - name: Sync OrangeFox 14.1, prune .repo, patch soong_build memory limits, and add 20G swap
         run: |
           set -euxo pipefail
           git clone --depth=1 https://gitlab.com/OrangeFox/sync.git /tmp/ofox_sync
           cd /tmp/ofox_sync
           bash ./orangefox_sync.sh --branch "${{ env.FOX_BRANCH_NUM }}" --path "${{ steps.paths.outputs.FOX_DIR }}"
           rm -rf "${{ steps.paths.outputs.FOX_DIR }}/.repo" /tmp/ofox_sync
-          sudo fstrim -av || true
-          df -h / /mnt
 
-          MNT_AVAIL=$(df -BG --output=avail /mnt | tail -n1 | tr -dc '0-9')
-          ROOT_AVAIL=$(df -BG --output=avail / | tail -n1 | tr -dc '0-9')
-          echo "Post-prune free space: /mnt=${MNT_AVAIL}G, /=${ROOT_AVAIL}G"
+          # Patch soong_ui so GOMEMLIMIT & GOGC survive `env -i` into soong_build
+          python3 - "${{ steps.paths.outputs.FOX_DIR }}/build/soong/ui/build/soong.go" <<'PY'
+          import sys
+          path = sys.argv[1]
+          with open(path, "r", encoding="utf-8") as f:
+              src = f.read()
+          marker = "allArgs = append(allArgs, environmentArgs(pb.config, pb.name)...)"
+          if marker in src and "invocationEnv" in src and '"GOMEMLIMIT"' not in src:
+              patch = (
+                  marker + "\n"
+                  '\tfor _, envVarName := range []string{"GOMEMLIMIT", "GOGC"} {\n'
+                  '\t\tif v := os.Getenv(envVarName); v != "" {\n'
+                  '\t\t\tinvocationEnv[envVarName] = v\n'
+                  '\t\t}\n'
+                  '\t}'
+              )
+              src = src.replace(marker, patch, 1)
+              with open(path, "w", encoding="utf-8") as f:
+                  f.write(src)
+              print("Patched soong.go to propagate GOMEMLIMIT & GOGC into soong_build")
+          else:
+              print("soong.go marker check:", marker in src, "invocationEnv" in src)
+          PY
+          grep -n -C 3 "GOMEMLIMIT\|invocationEnv" "${{ steps.paths.outputs.FOX_DIR }}/build/soong/ui/build/soong.go" | head -n 30 || true
 
-          if [ "${MNT_AVAIL}" -ge "${ROOT_AVAIL}" ]; then
-            OUT_DIR="/mnt/fox_out"
-            SWAP_PATH=$([ "${ROOT_AVAIL}" -ge 12 ] && echo "/opt/swapfile" || echo "/mnt/swapfile")
-          else
-            OUT_DIR="/opt/fox_out"
-            SWAP_PATH=$([ "${MNT_AVAIL}" -ge 12 ] && echo "/mnt/swapfile" || echo "/opt/swapfile")
-          fi
-
-          sudo mkdir -p "$OUT_DIR"
-          sudo chown -R "$(id -u):$(id -g)" "$OUT_DIR"
-          echo "OUT_DIR=$OUT_DIR" >> "$GITHUB_ENV"
-
-          if sudo modprobe zram 2>/dev/null && [ -e /sys/class/zram-control/hot_add ]; then
-            ZDEV=$(sudo cat /sys/class/zram-control/hot_add || echo 0)
-            echo zstd | sudo tee "/sys/block/zram${ZDEV}/comp_algorithm" >/dev/null || true
-            echo 4G | sudo tee "/sys/block/zram${ZDEV}/disksize" >/dev/null
-            sudo mkswap "/dev/zram${ZDEV}"
-            sudo swapon -p 100 "/dev/zram${ZDEV}"
-          fi
-
-          sudo fallocate -l 14G "$SWAP_PATH"
-          sudo chmod 600 "$SWAP_PATH"
-          sudo mkswap "$SWAP_PATH"
-          sudo swapon -p 10 "$SWAP_PATH"
+          # 20 GB disk swapfile, NO zram (keep all 16 GB physical RAM free for soong_build)
+          sudo fallocate -l 20G /opt/swapfile
+          sudo chmod 600 /opt/swapfile
+          sudo mkswap /opt/swapfile
+          sudo swapon /opt/swapfile
           sudo sysctl -w vm.swappiness=30 || true
-          echo "Selected OUT_DIR=$OUT_DIR | SWAP_PATH=$SWAP_PATH"
           free -h
+          swapon --show
           df -h / /mnt
 
       - name: Stage tapas 6.18.67 device tree and prebuilt kernel/modules
@@ -159,38 +154,29 @@ jobs:
           export FOX_BUILD_TYPE="${{ inputs.fox_build_type }}"
           export OF_MAINTAINER=sanketrohilla
           export LC_ALL=C
-          export GOGC=80
+          export GOMEMLIMIT=11GiB
+          export GOGC=30
           export USE_CCACHE=0
           unset CCACHE_EXEC CCACHE_DIR CCACHE_MAXSIZE
           set +u
           source build/envsetup.sh
           REL_CFG=$(ls -1 build/release/build_config/*.scl 2>/dev/null | xargs -r -n1 basename | sed 's/\.scl$//' | head -n 1)
           REL_CFG="${REL_CFG:-ap2a}"
-          echo "Using release config: $REL_CFG | OUT_DIR=$OUT_DIR"
+          echo "Using release config: $REL_CFG | OUT_DIR=$OUT_DIR | GOMEMLIMIT=$GOMEMLIMIT | GOGC=$GOGC"
           lunch "twrp_tapas-${REL_CFG}-eng"
 
           renice -n 15 $$ >/dev/null 2>&1 || true
           ionice -c 3 -p $$ >/dev/null 2>&1 || true
 
           (
-            TICK=0
             while true; do
-              sleep 10
-              TICK=$((TICK + 1))
+              sleep 30
               ROOT_MB=$(df -BM --output=avail / | tail -n1 | tr -dc '0-9')
-              MNT_MB=$(df -BM --output=avail /mnt | tail -n1 | tr -dc '0-9')
               MEM_MB=$(free -m | awk '/Mem:/{print $7}')
               SWAP_MB=$(free -m | awk '/Swap:/{print $4}')
-              if [ $((TICK % 6)) -eq 0 ]; then
-                echo "[MON $(date -u +%H:%M:%S)] /=${ROOT_MB}MB /mnt=${MNT_MB}MB mem_avail=${MEM_MB}MB swap_free=${SWAP_MB}MB"
-              fi
-              if [ "${ROOT_MB:-99999}" -lt 3000 ]; then
-                echo "::error::Root disk below 3.0 GB (${ROOT_MB}MB free) - aborting cleanly so logs upload!"
-                pkill -9 -f "soong_ui|ninja|clang|ld\.lld" || true
-                break
-              fi
-              if [ "${MEM_MB:-99999}" -lt 800 ] && [ "${SWAP_MB:-99999}" -lt 600 ]; then
-                echo "::error::RAM+Swap critically low (mem=${MEM_MB}MB swap=${SWAP_MB}MB) - aborting cleanly so logs upload!"
+              echo "[MON $(date -u +%H:%M:%S)] /=${ROOT_MB}MB mem_avail=${MEM_MB}MB swap_free=${SWAP_MB}MB"
+              if [ "${ROOT_MB:-99999}" -lt 2500 ]; then
+                echo "::error::Root disk below 2.5 GB (${ROOT_MB}MB free) - aborting cleanly so logs upload!"
                 pkill -9 -f "soong_ui|ninja|clang|ld\.lld" || true
                 break
               fi
