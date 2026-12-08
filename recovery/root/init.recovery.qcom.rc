@@ -43,7 +43,4 @@ on property:twrp.modules.loaded=true
     wait /sys/kernel/boot_adsp/boot
     write /sys/kernel/boot_adsp/boot 1
 
-# Symlink Flashlight
-on property:twrp.modules.loaded=true
-    symlink /sys/class/leds/led:torch/brightness /system/etc/flashlight/brightness
-#
+# Flashlight is handled via KTD2691 V4L2 cam-flash-dev in GUIAction::flashlightImpl

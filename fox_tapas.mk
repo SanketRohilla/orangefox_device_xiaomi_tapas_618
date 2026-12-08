@@ -1,5 +1,5 @@
 # OrangeFox maintainer - this will be shown on about screen
-OF_MAINTAINER := sanketrohilla
+OF_MAINTAINER := Sanket Rohilla
 
 # Screen settings
 OF_SCREEN_H := 2400
@@ -20,6 +20,7 @@ OF_ENABLE_LPTOOLS := 1
 OF_WIPE_METADATA_AFTER_DATAFORMAT := 1
 
 # Flashlight & LEDs
+OF_FLASHLIGHT_ENABLE := 1
 OF_FL_PATH1	:= /system/etc/flashlight
 OF_USE_GREEN_LED := 0
 

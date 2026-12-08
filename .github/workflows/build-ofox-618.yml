@@ -17,7 +17,7 @@ on:
 env:
   FOX_BRANCH_NUM: "14.1"
   FOX_BUILD_DEVICE: "tapas"
-  OF_MAINTAINER: "sanketrohilla"
+  OF_MAINTAINER: "Sanket Rohilla"
 
 jobs:
   build-ofox:
@@ -150,20 +150,10 @@ jobs:
           find "${{ steps.paths.outputs.FOX_DIR }}/bootable/recovery/gui" -name "maintainer.png" \
             -exec cp -fv "$DT_DEST/prebuilt/maintainer.png" {} \;
 
-          # Fix OrangeFox gui.cpp loopTimer 500ms drag stall on 120Hz fts_ts panels (cap at 8.33ms / 120fps)
-          python3 - "${{ steps.paths.outputs.FOX_DIR }}/bootable/recovery/gui/gui.cpp" <<'PY'
-          import sys
-          p = sys.argv[1]
-          with open(p, "r", encoding="utf-8") as f:
-              s = f.read()
-          old = "long timeout = got_event ? 500000000 : (1.0 / TW_FRAMERATE * 1000000000);"
-          new = "long timeout = got_event ? 8333333 : (1.0 / TW_FRAMERATE * 1000000000);"
-          assert old in s, "loopTimer pattern not found in gui.cpp"
-          s = s.replace(old, new, 1)
-          with open(p, "w", encoding="utf-8") as f:
-              f.write(s)
-          print("Patched gui.cpp loopTimer for smooth 120Hz scrolling")
-          PY
+          # Apply OrangeFox 14.1 v3 polish patches (120Hz TW_FRAMERATE, sleep loopTimer,
+          # console double-render fix, cached/fast rounded shapes, non-modeset DRM flip,
+          # performance governor default, and KTD2691 cam-flash-dev torch support)
+          python3 "${{ github.workspace }}/.github/scripts/patch_ofox_source.py" "${{ steps.paths.outputs.FOX_DIR }}"
 
       - name: Build OrangeFox recoveryimage and flashable ZIP
         run: |
@@ -172,7 +162,7 @@ jobs:
           export ALLOW_MISSING_DEPENDENCIES=true
           export FOX_BUILD_DEVICE=tapas
           export FOX_BUILD_TYPE="${{ inputs.fox_build_type }}"
-          export OF_MAINTAINER=sanketrohilla
+          export OF_MAINTAINER="Sanket Rohilla"
           export LC_ALL=C
           export GOMEMLIMIT=11GiB
           export GOGC=30
