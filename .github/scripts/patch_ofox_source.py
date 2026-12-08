@@ -1043,6 +1043,456 @@ int GUIAction::flashlightImpl(std::string arg __unused)
         "action.cpp fallback to KTD2691 when sysfs brightness missing",
     )
 
+    # 9. ARM64 NEON fast paths in minuitwrp/graphics.{h,cpp} and truetype.cpp to bypass slow scalar CodeFlinger JIT
+    replace_once(
+        rec_dir / "minuitwrp" / "graphics.h",
+        """minui_backend* open_overlay();
+
+#endif""",
+        """minui_backend* open_overlay();
+bool gr_fast_blit_a8(int dx, int dy, int w, int h, int src_stride, const unsigned char* src);
+
+#endif""",
+        "graphics.h declare gr_fast_blit_a8",
+    )
+
+    replace_once(
+        rec_dir / "minuitwrp" / "graphics.cpp",
+        '#include <algorithm>\n#include "minuitwrp/truetype.hpp"',
+        '#include <algorithm>\n#if defined(__aarch64__)\n#include <arm_neon.h>\n#endif\n#include "minuitwrp/truetype.hpp"',
+        "graphics.cpp include arm_neon.h",
+    )
+
+    replace_once(
+        rec_dir / "minuitwrp" / "graphics.cpp",
+        """static unsigned char gr_current_r = 255;
+static unsigned char gr_current_g = 255;
+static unsigned char gr_current_b = 255;
+
+GRSurface* gr_draw = NULL;
+
+static GGLContext *gr_context = 0;
+GGLSurface gr_mem_surface;
+static int gr_is_curr_clr_opaque = 0;
+
+unsigned int gr_rotation = 0;""",
+        """static unsigned char gr_current_r = 255;
+static unsigned char gr_current_g = 255;
+static unsigned char gr_current_b = 255;
+static unsigned char gr_current_a = 255;
+
+GRSurface* gr_draw = NULL;
+
+static GGLContext *gr_context = 0;
+GGLSurface gr_mem_surface;
+static int gr_is_curr_clr_opaque = 0;
+static bool gr_clip_enabled = false;
+static int gr_clip_x0 = 0;
+static int gr_clip_y0 = 0;
+static int gr_clip_x1 = 0;
+static int gr_clip_y1 = 0;
+
+unsigned int gr_rotation = 0;
+
+static inline bool gr_can_fast_rgba32() {
+    return gr_rotation == 0 && overscan_offset_x == 0 && overscan_offset_y == 0 &&
+           gr_draw && gr_draw->data && gr_draw->pixel_bytes == 4 &&
+           (gr_draw->format == GGL_PIXEL_FORMAT_RGBA_8888 ||
+            gr_draw->format == GGL_PIXEL_FORMAT_RGBX_8888);
+}
+
+static inline void gr_clip_rect(int& x0, int& y0, int& x1, int& y1) {
+    int cx0 = 0, cy0 = 0;
+    int cx1 = (int)gr_draw->width, cy1 = (int)gr_draw->height;
+    if (gr_clip_enabled) {
+        if (gr_clip_x0 > cx0) cx0 = gr_clip_x0;
+        if (gr_clip_y0 > cy0) cy0 = gr_clip_y0;
+        if (gr_clip_x1 < cx1) cx1 = gr_clip_x1;
+        if (gr_clip_y1 < cy1) cy1 = gr_clip_y1;
+    }
+    if (x0 < cx0) x0 = cx0;
+    if (y0 < cy0) y0 = cy0;
+    if (x1 > cx1) x1 = cx1;
+    if (y1 > cy1) y1 = cy1;
+}
+
+static inline uint32_t gr_pack_current_rgba(unsigned char a) {
+#if defined(RECOVERY_ARGB) || defined(RECOVERY_BGRA) || defined(RECOVERY_ABGR)
+    return ((uint32_t)a << 24) | ((uint32_t)gr_current_r << 16) |
+           ((uint32_t)gr_current_g << 8) | (uint32_t)gr_current_b;
+#else
+    return ((uint32_t)a << 24) | ((uint32_t)gr_current_b << 16) |
+           ((uint32_t)gr_current_g << 8) | (uint32_t)gr_current_r;
+#endif
+}
+
+static inline void blend_rgba8888_row(uint8_t* __restrict dst, const uint8_t* __restrict src, int w) {
+    int x = 0;
+#if defined(__aarch64__)
+    const uint8x8_t v255 = vdup_n_u8(255);
+    const uint16x8_t v128 = vdupq_n_u16(128);
+    for (; x + 8 <= w; x += 8) {
+        uint8x8x4_t s = vld4_u8(src + x * 4);
+        if (vmaxv_u8(s.val[3]) == 0)
+            continue;
+        if (vminv_u8(s.val[3]) == 255) {
+            vst1q_u8(dst + x * 4, vld1q_u8(src + x * 4));
+            vst1q_u8(dst + x * 4 + 16, vld1q_u8(src + x * 4 + 16));
+            continue;
+        }
+        uint8x8x4_t d = vld4_u8(dst + x * 4);
+        uint8x8_t a = s.val[3];
+        uint8x8_t ia = vsub_u8(v255, a);
+        uint16x8_t r = vaddq_u16(vmlal_u8(vmull_u8(d.val[0], ia), s.val[0], a), v128);
+        uint16x8_t g = vaddq_u16(vmlal_u8(vmull_u8(d.val[1], ia), s.val[1], a), v128);
+        uint16x8_t b = vaddq_u16(vmlal_u8(vmull_u8(d.val[2], ia), s.val[2], a), v128);
+        d.val[0] = vshrn_n_u16(vaddq_u16(r, vshrq_n_u16(r, 8)), 8);
+        d.val[1] = vshrn_n_u16(vaddq_u16(g, vshrq_n_u16(g, 8)), 8);
+        d.val[2] = vshrn_n_u16(vaddq_u16(b, vshrq_n_u16(b, 8)), 8);
+        d.val[3] = v255;
+        vst4_u8(dst + x * 4, d);
+    }
+#endif
+    for (; x < w; x++) {
+        uint8_t a = src[x * 4 + 3];
+        if (a == 0) continue;
+        if (a == 255) {
+            memcpy(dst + x * 4, src + x * 4, 4);
+            continue;
+        }
+        uint32_t ia = 255 - a;
+        dst[x * 4 + 0] = (uint8_t)((dst[x * 4 + 0] * ia + src[x * 4 + 0] * a + 127) / 255);
+        dst[x * 4 + 1] = (uint8_t)((dst[x * 4 + 1] * ia + src[x * 4 + 1] * a + 127) / 255);
+        dst[x * 4 + 2] = (uint8_t)((dst[x * 4 + 2] * ia + src[x * 4 + 2] * a + 127) / 255);
+        dst[x * 4 + 3] = 255;
+    }
+}""",
+        "graphics.cpp NEON helpers and state",
+    )
+
+    replace_once(
+        rec_dir / "minuitwrp" / "graphics.cpp",
+        """void gr_clip(int x, int y, int w, int h)
+{
+    GGLContext *gl = gr_context;
+
+    switch (gr_rotation) {
+        case 90:
+            gl->scissor(gl, gr_draw->width - y - h, x, h, w);
+            break;
+        case 180:
+            gl->scissor(gl, gr_draw->width - x - w, gr_draw->height - y - h, w, h);
+            break;
+        case 270:
+            gl->scissor(gl, y, gr_draw->height - x - w, h, w);
+            break;
+        default:
+            gl->scissor(gl, x, y, w, h);
+            break;
+    }
+    gl->enable(gl, GGL_SCISSOR_TEST);
+}
+
+void gr_noclip()
+{
+    GGLContext *gl = gr_context;
+    gl->scissor(gl, 0, 0,
+                gr_draw->width - 2 * overscan_offset_x,
+                gr_draw->height - 2 * overscan_offset_y);
+    gl->disable(gl, GGL_SCISSOR_TEST);
+}""",
+        """void gr_clip(int x, int y, int w, int h)
+{
+    GGLContext *gl = gr_context;
+
+    gr_clip_enabled = true;
+    gr_clip_x0 = x;
+    gr_clip_y0 = y;
+    gr_clip_x1 = x + w;
+    gr_clip_y1 = y + h;
+
+    switch (gr_rotation) {
+        case 90:
+            gl->scissor(gl, gr_draw->width - y - h, x, h, w);
+            break;
+        case 180:
+            gl->scissor(gl, gr_draw->width - x - w, gr_draw->height - y - h, w, h);
+            break;
+        case 270:
+            gl->scissor(gl, y, gr_draw->height - x - w, h, w);
+            break;
+        default:
+            gl->scissor(gl, x, y, w, h);
+            break;
+    }
+    gl->enable(gl, GGL_SCISSOR_TEST);
+}
+
+void gr_noclip()
+{
+    GGLContext *gl = gr_context;
+    gr_clip_enabled = false;
+    gl->scissor(gl, 0, 0,
+                gr_draw->width - 2 * overscan_offset_x,
+                gr_draw->height - 2 * overscan_offset_y);
+    gl->disable(gl, GGL_SCISSOR_TEST);
+}""",
+        "graphics.cpp track gr_clip bounds",
+    )
+
+    replace_once(
+        rec_dir / "minuitwrp" / "graphics.cpp",
+        """    gl->color4xv(gl, color);
+
+    gr_is_curr_clr_opaque = (a == 255);
+}""",
+        """    gl->color4xv(gl, color);
+
+    gr_current_r = r;
+    gr_current_g = g;
+    gr_current_b = b;
+    gr_current_a = a;
+    gr_is_curr_clr_opaque = (a == 255);
+}""",
+        "graphics.cpp save current RGBA in gr_color",
+    )
+
+    replace_once(
+        rec_dir / "minuitwrp" / "graphics.cpp",
+        """void gr_fill(int x, int y, int w, int h)
+{
+    GGLContext *gl = gr_context;""",
+        """void gr_fill(int x, int y, int w, int h)
+{
+    if (gr_can_fast_rgba32()) {
+        int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+        gr_clip_rect(x0, y0, x1, y1);
+        int cw = x1 - x0;
+        if (cw <= 0 || y0 >= y1 || gr_current_a == 0)
+            return;
+        if (gr_current_a == 255) {
+            uint32_t px = gr_pack_current_rgba(255);
+            for (int yy = y0; yy < y1; ++yy) {
+                uint32_t* row = (uint32_t*)(gr_draw->data + yy * gr_draw->row_bytes) + x0;
+                std::fill_n(row, cw, px);
+            }
+            return;
+        }
+#if defined(RECOVERY_ARGB) || defined(RECOVERY_BGRA) || defined(RECOVERY_ABGR)
+        const uint8_t c0 = gr_current_b, c1 = gr_current_g, c2 = gr_current_r;
+#else
+        const uint8_t c0 = gr_current_r, c1 = gr_current_g, c2 = gr_current_b;
+#endif
+        const uint8_t a = gr_current_a;
+        const uint8_t ia = 255 - a;
+        const uint16_t s0 = (uint16_t)c0 * a + 128;
+        const uint16_t s1 = (uint16_t)c1 * a + 128;
+        const uint16_t s2 = (uint16_t)c2 * a + 128;
+        for (int yy = y0; yy < y1; ++yy) {
+            uint8_t* row = gr_draw->data + yy * gr_draw->row_bytes + x0 * 4;
+            int xx = 0;
+#if defined(__aarch64__)
+            const uint8x8_t via = vdup_n_u8(ia);
+            const uint8x8_t v255 = vdup_n_u8(255);
+            const uint16x8_t vs0 = vdupq_n_u16(s0);
+            const uint16x8_t vs1 = vdupq_n_u16(s1);
+            const uint16x8_t vs2 = vdupq_n_u16(s2);
+            for (; xx + 8 <= cw; xx += 8) {
+                uint8x8x4_t d = vld4_u8(row + xx * 4);
+                uint16x8_t r0 = vmlal_u8(vs0, d.val[0], via);
+                uint16x8_t r1 = vmlal_u8(vs1, d.val[1], via);
+                uint16x8_t r2 = vmlal_u8(vs2, d.val[2], via);
+                d.val[0] = vshrn_n_u16(vaddq_u16(r0, vshrq_n_u16(r0, 8)), 8);
+                d.val[1] = vshrn_n_u16(vaddq_u16(r1, vshrq_n_u16(r1, 8)), 8);
+                d.val[2] = vshrn_n_u16(vaddq_u16(r2, vshrq_n_u16(r2, 8)), 8);
+                d.val[3] = v255;
+                vst4_u8(row + xx * 4, d);
+            }
+#endif
+            for (; xx < cw; ++xx) {
+                uint8_t* p = row + xx * 4;
+                p[0] = (uint8_t)((p[0] * ia + c0 * a + 127) / 255);
+                p[1] = (uint8_t)((p[1] * ia + c1 * a + 127) / 255);
+                p[2] = (uint8_t)((p[2] * ia + c2 * a + 127) / 255);
+                p[3] = 255;
+            }
+        }
+        return;
+    }
+
+    GGLContext *gl = gr_context;""",
+        "graphics.cpp fast NEON gr_fill",
+    )
+
+    replace_once(
+        rec_dir / "minuitwrp" / "graphics.cpp",
+        """void gr_blit(gr_surface source, int sx, int sy, int w, int h, int dx, int dy)
+{
+    if (gr_context == NULL) {
+        return;
+    }
+
+    GGLContext *gl = gr_context;
+    GGLSurface *surface = (GGLSurface*)source;""",
+        """bool gr_fast_blit_a8(int dx, int dy, int w, int h, int src_stride, const unsigned char* src)
+{
+    if (!gr_can_fast_rgba32() || !src || gr_current_a != 255)
+        return false;
+    int x0 = dx, y0 = dy, x1 = dx + w, y1 = dy + h;
+    int sx = 0, sy = 0;
+    int cx0 = 0, cy0 = 0, cx1 = (int)gr_draw->width, cy1 = (int)gr_draw->height;
+    if (gr_clip_enabled) {
+        if (gr_clip_x0 > cx0) cx0 = gr_clip_x0;
+        if (gr_clip_y0 > cy0) cy0 = gr_clip_y0;
+        if (gr_clip_x1 < cx1) cx1 = gr_clip_x1;
+        if (gr_clip_y1 < cy1) cy1 = gr_clip_y1;
+    }
+    if (x0 < cx0) { sx += (cx0 - x0); x0 = cx0; }
+    if (y0 < cy0) { sy += (cy0 - y0); y0 = cy0; }
+    if (x1 > cx1) x1 = cx1;
+    if (y1 > cy1) y1 = cy1;
+    int cw = x1 - x0;
+    int ch = y1 - y0;
+    if (cw <= 0 || ch <= 0)
+        return true;
+
+#if defined(RECOVERY_ARGB) || defined(RECOVERY_BGRA) || defined(RECOVERY_ABGR)
+    const uint8_t c0 = gr_current_b, c1 = gr_current_g, c2 = gr_current_r;
+#else
+    const uint8_t c0 = gr_current_r, c1 = gr_current_g, c2 = gr_current_b;
+#endif
+    const uint32_t fg_px = gr_pack_current_rgba(255);
+
+    for (int r = 0; r < ch; ++r) {
+        const uint8_t* srow = src + (sy + r) * src_stride + sx;
+        uint8_t* drow = gr_draw->data + (y0 + r) * gr_draw->row_bytes + x0 * 4;
+        int xx = 0;
+#if defined(__aarch64__)
+        const uint8x8_t v255 = vdup_n_u8(255);
+        const uint8x8_t vc0 = vdup_n_u8(c0);
+        const uint8x8_t vc1 = vdup_n_u8(c1);
+        const uint8x8_t vc2 = vdup_n_u8(c2);
+        const uint16x8_t v128 = vdupq_n_u16(128);
+        for (; xx + 8 <= cw; xx += 8) {
+            uint8x8_t a = vld1_u8(srow + xx);
+            if (vmaxv_u8(a) == 0)
+                continue;
+            if (vminv_u8(a) == 255) {
+                uint32x4_t vf = vdupq_n_u32(fg_px);
+                vst1q_u32((uint32_t*)(drow + xx * 4), vf);
+                vst1q_u32((uint32_t*)(drow + xx * 4 + 16), vf);
+                continue;
+            }
+            uint8x8x4_t d = vld4_u8(drow + xx * 4);
+            uint8x8_t ia = vsub_u8(v255, a);
+            uint16x8_t r0 = vaddq_u16(vmlal_u8(vmull_u8(d.val[0], ia), vc0, a), v128);
+            uint16x8_t r1 = vaddq_u16(vmlal_u8(vmull_u8(d.val[1], ia), vc1, a), v128);
+            uint16x8_t r2 = vaddq_u16(vmlal_u8(vmull_u8(d.val[2], ia), vc2, a), v128);
+            d.val[0] = vshrn_n_u16(vaddq_u16(r0, vshrq_n_u16(r0, 8)), 8);
+            d.val[1] = vshrn_n_u16(vaddq_u16(r1, vshrq_n_u16(r1, 8)), 8);
+            d.val[2] = vshrn_n_u16(vaddq_u16(r2, vshrq_n_u16(r2, 8)), 8);
+            d.val[3] = v255;
+            vst4_u8(drow + xx * 4, d);
+        }
+#endif
+        for (; xx < cw; ++xx) {
+            uint8_t a = srow[xx];
+            if (a == 0) continue;
+            uint8_t* p = drow + xx * 4;
+            if (a == 255) {
+                *(uint32_t*)p = fg_px;
+                continue;
+            }
+            uint32_t ia = 255 - a;
+            p[0] = (uint8_t)((p[0] * ia + c0 * a + 127) / 255);
+            p[1] = (uint8_t)((p[1] * ia + c1 * a + 127) / 255);
+            p[2] = (uint8_t)((p[2] * ia + c2 * a + 127) / 255);
+            p[3] = 255;
+        }
+    }
+    return true;
+}
+
+void gr_blit(gr_surface source, int sx, int sy, int w, int h, int dx, int dy)
+{
+    if (gr_context == NULL || source == NULL) {
+        return;
+    }
+
+    GGLSurface *surface = (GGLSurface*)source;
+    if (gr_can_fast_rgba32() &&
+        (surface->format == GGL_PIXEL_FORMAT_RGBA_8888 ||
+         surface->format == GGL_PIXEL_FORMAT_RGBX_8888)) {
+        int x0 = dx, y0 = dy, x1 = dx + w, y1 = dy + h;
+        int cx0 = 0, cy0 = 0, cx1 = (int)gr_draw->width, cy1 = (int)gr_draw->height;
+        if (gr_clip_enabled) {
+            if (gr_clip_x0 > cx0) cx0 = gr_clip_x0;
+            if (gr_clip_y0 > cy0) cy0 = gr_clip_y0;
+            if (gr_clip_x1 < cx1) cx1 = gr_clip_x1;
+            if (gr_clip_y1 < cy1) cy1 = gr_clip_y1;
+        }
+        if (x0 < cx0) { sx += (cx0 - x0); x0 = cx0; }
+        if (y0 < cy0) { sy += (cy0 - y0); y0 = cy0; }
+        if (x1 > cx1) x1 = cx1;
+        if (y1 > cy1) y1 = cy1;
+        if (sx < 0) { x0 -= sx; sx = 0; }
+        if (sy < 0) { y0 -= sy; sy = 0; }
+        int cw = std::min(x1 - x0, (int)surface->width - sx);
+        int ch = std::min(y1 - y0, (int)surface->height - sy);
+        if (cw <= 0 || ch <= 0)
+            return;
+        const int src_stride_bytes = surface->stride * 4;
+        if (surface->format == GGL_PIXEL_FORMAT_RGBX_8888) {
+            for (int r = 0; r < ch; ++r) {
+                memcpy(gr_draw->data + (y0 + r) * gr_draw->row_bytes + x0 * 4,
+                       surface->data + (sy + r) * src_stride_bytes + sx * 4,
+                       (size_t)cw * 4);
+            }
+        } else {
+            for (int r = 0; r < ch; ++r) {
+                blend_rgba8888_row(gr_draw->data + (y0 + r) * gr_draw->row_bytes + x0 * 4,
+                                   surface->data + (sy + r) * src_stride_bytes + sx * 4,
+                                   cw);
+            }
+        }
+        return;
+    }
+
+    GGLContext *gl = gr_context;""",
+        "graphics.cpp fast NEON gr_blit and gr_fast_blit_a8",
+    )
+
+    replace_once(
+        rec_dir / "minuitwrp" / "truetype.cpp",
+        '#include "minuitwrp/truetype.hpp"',
+        '#include "minuitwrp/truetype.hpp"\n#include "graphics.h"',
+        "truetype.cpp include graphics.h",
+    )
+
+    replace_once(
+        rec_dir / "minuitwrp" / "truetype.cpp",
+        """\tif (gr_rotation != 0) {
+\t\tgl->bindTexture(gl, &string_surface_rotated);
+\t} else {
+\t\tgl->bindTexture(gl, &e->surface);
+\t}
+\tgl->texEnvi(gl, GGL_TEXTURE_ENV, GGL_TEXTURE_ENV_MODE, GGL_REPLACE);""",
+        """\tif (gr_rotation == 0 &&
+\t    gr_fast_blit_a8(x, y, e->surface.width, y_bottom - y,
+\t                    e->surface.stride, e->surface.data)) {
+\t\tpthread_mutex_unlock(&font->mutex);
+\t\treturn res;
+\t}
+
+\tif (gr_rotation != 0) {
+\t\tgl->bindTexture(gl, &string_surface_rotated);
+\t} else {
+\t\tgl->bindTexture(gl, &e->surface);
+\t}
+\tgl->texEnvi(gl, GGL_TEXTURE_ENV, GGL_TEXTURE_ENV_MODE, GGL_REPLACE);""",
+        "truetype.cpp use fast NEON A8 text blitter",
+    )
+
     print("All OrangeFox source patches applied cleanly.")
     return 0
 
