@@ -141,9 +141,29 @@ jobs:
           curl -fsSL "${{ inputs.prebuilt_url }}" -o /tmp/tapas-prebuilt.tar.gz
           tar -xzf /tmp/tapas-prebuilt.tar.gz -C "$DT_DEST"
           test -s "$DT_DEST/prebuilt/kernel"
+          test -s "$DT_DEST/prebuilt/maintainer.png"
           test -s "$DT_DEST/prebuilt/vendor/lib/modules/1.1/ashmem.ko"
           test -s "$DT_DEST/prebuilt/vendor/lib/modules/1.1/focaltech_fts_i2c.ko"
           rm -f /tmp/tapas-prebuilt.tar.gz
+
+          # Install maintainer avatar (SanketRohilla GitHub pic) into OrangeFox theme sources
+          find "${{ steps.paths.outputs.FOX_DIR }}/bootable/recovery/gui" -name "maintainer.png" \
+            -exec cp -fv "$DT_DEST/prebuilt/maintainer.png" {} \;
+
+          # Fix OrangeFox gui.cpp loopTimer 500ms drag stall on 120Hz fts_ts panels (cap at 8.33ms / 120fps)
+          python3 - "${{ steps.paths.outputs.FOX_DIR }}/bootable/recovery/gui/gui.cpp" <<'PY'
+          import sys
+          p = sys.argv[1]
+          with open(p, "r", encoding="utf-8") as f:
+              s = f.read()
+          old = "long timeout = got_event ? 500000000 : (1.0 / TW_FRAMERATE * 1000000000);"
+          new = "long timeout = got_event ? 8333333 : (1.0 / TW_FRAMERATE * 1000000000);"
+          assert old in s, "loopTimer pattern not found in gui.cpp"
+          s = s.replace(old, new, 1)
+          with open(p, "w", encoding="utf-8") as f:
+              f.write(s)
+          print("Patched gui.cpp loopTimer for smooth 120Hz scrolling")
+          PY
 
       - name: Build OrangeFox recoveryimage and flashable ZIP
         run: |

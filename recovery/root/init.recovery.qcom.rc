@@ -17,9 +17,6 @@ on early-fs
     write /proc/sys/walt/sched_lib_mask_force 255
 
 on init
-    start boot-hal-1-2
-
-on init
     wait /sys/class/power_supply/battery
     start health-hal-2-1
 
@@ -37,11 +34,8 @@ on fs
 on boot
     start unified-script
     setprop sys.usb.config adb
-
-# Haptic feedback
-on boot
-    write /sys/class/leds/vibrator/trigger transient
-    start vibratorfeature-hal-service
+    write /sys/devices/system/cpu/cpufreq/policy0/scaling_governor performance
+    write /sys/devices/system/cpu/cpufreq/policy4/scaling_governor performance
 
 on property:twrp.modules.loaded=true
     mkdir /firmware
