@@ -36,17 +36,17 @@
  # Use latest "magiskboot" binaries as this is a relatively new device
  export FOX_USE_UPDATED_MAGISKBOOT=1
 
- # CCACHE (off by default on CI unless caller enables it)
- export USE_CCACHE="${USE_CCACHE:-0}"
- export CCACHE_EXEC="/usr/bin/ccache"
- export CCACHE_MAXSIZE="32G"
- export CCACHE_DIR="${CCACHE_DIR:-/mnt/ccache}"
-
- # Warn if CCACHE_DIR is an invalid directory
- if [ $USE_CCACHE = 1 ] && [ ! -d ${CCACHE_DIR} ];
-  then
-    echo "CCACHE Directory/Partition is not mounted at \"${CCACHE_DIR}\""
-    echo "Please edit the CCACHE_DIR build variable or mount the directory."
+ # CCACHE (off by default unless caller explicitly sets USE_CCACHE=1)
+ if [ "${USE_CCACHE:-0}" = "1" ]; then
+   export CCACHE_EXEC="${CCACHE_EXEC:-/usr/bin/ccache}"
+   export CCACHE_MAXSIZE="${CCACHE_MAXSIZE:-32G}"
+   export CCACHE_DIR="${CCACHE_DIR:-/mnt/ccache}"
+   if [ ! -d "${CCACHE_DIR}" ]; then
+     echo "CCACHE Directory/Partition is not mounted at \"${CCACHE_DIR}\""
+     echo "Please edit the CCACHE_DIR build variable or mount the directory."
+   fi
+ else
+   unset USE_CCACHE CCACHE_EXEC CCACHE_MAXSIZE CCACHE_DIR
  fi
 
  export LC_ALL="C"

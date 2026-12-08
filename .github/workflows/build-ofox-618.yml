@@ -132,9 +132,9 @@ jobs:
           export FOX_BUILD_DEVICE=tapas
           export FOX_BUILD_TYPE="${{ inputs.fox_build_type }}"
           export OF_MAINTAINER=sanketrohilla
-          export USE_CCACHE=0
           export LC_ALL=C
           export GOGC=50
+          unset USE_CCACHE CCACHE_EXEC CCACHE_DIR CCACHE_MAXSIZE
           export OUT_DIR="${{ steps.paths.outputs.OUT_DIR }}"
           set +u
           source build/envsetup.sh
@@ -142,7 +142,7 @@ jobs:
           REL_CFG="${REL_CFG:-ap2a}"
           echo "Using release config: $REL_CFG"
           lunch "twrp_tapas-${REL_CFG}-eng"
-          mka -j2 adbd recoveryimage
+          mka -j3 adbd recoveryimage
           df -h / /mnt
 
       - name: Package and verify recovery artifacts
