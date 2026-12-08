@@ -24,15 +24,19 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     steps:
-      - name: Maximize runner disk space
+      - name: Maximize runner disk space and OOM-protect runner agent
         run: |
           set -euxo pipefail
           df -h
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache /usr/share/swift /usr/local/.ghcup /usr/local/share/powershell /usr/local/share/chromium || true
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache /usr/share/swift /usr/local/.ghcup /usr/local/share/powershell /usr/local/share/chromium /usr/local/julia* /usr/local/share/boost* /opt/az /usr/share/miniconda* || true
           sudo swapoff -a || true
           sudo rm -f /mnt/swapfile || true
           sudo docker system prune -af --volumes || true
           sudo apt-get clean
+          for pid in $(pgrep -f "Runner\.(Listener|Worker)" || true); do
+            echo -1000 | sudo tee "/proc/$pid/oom_score_adj" >/dev/null || true
+            echo "OOM-protected runner PID $pid: oom_score_adj=$(cat "/proc/$pid/oom_score_adj" 2>/dev/null || echo '?')"
+          done
           df -h / /mnt
 
       - name: Install build dependencies and repo tool
@@ -89,11 +93,19 @@ jobs:
           bash ./orangefox_sync.sh --branch "${{ env.FOX_BRANCH_NUM }}" --path "${{ steps.paths.outputs.FOX_DIR }}"
           # Free ~38-40 GB of git object cache no longer needed for building
           rm -rf "${{ steps.paths.outputs.FOX_DIR }}/.repo"
-          # Provision 16 GB swap so Android 14 QPR3 soong_build does not OOM on 16 GB runners
-          sudo fallocate -l 16G /opt/swapfile
+          # Provision zram (if supported) + 20 GB swap so mka/ninja never OOMs 16 GB runners
+          if sudo modprobe zram 2>/dev/null && [ -e /sys/class/zram-control/hot_add ]; then
+            ZDEV=$(sudo cat /sys/class/zram-control/hot_add || echo 0)
+            echo zstd | sudo tee "/sys/block/zram${ZDEV}/comp_algorithm" >/dev/null || true
+            echo 8G | sudo tee "/sys/block/zram${ZDEV}/disksize" >/dev/null
+            sudo mkswap "/dev/zram${ZDEV}"
+            sudo swapon -p 100 "/dev/zram${ZDEV}"
+          fi
+          sudo fallocate -l 20G /opt/swapfile
           sudo chmod 600 /opt/swapfile
           sudo mkswap /opt/swapfile
-          sudo swapon /opt/swapfile
+          sudo swapon -p 10 /opt/swapfile
+          sudo sysctl -w vm.swappiness=80 || true
           free -h
           df -h / /mnt
 
@@ -130,7 +142,7 @@ jobs:
           REL_CFG="${REL_CFG:-ap2a}"
           echo "Using release config: $REL_CFG"
           lunch "twrp_tapas-${REL_CFG}-eng"
-          mka -j4 adbd recoveryimage
+          mka -j2 adbd recoveryimage
           df -h / /mnt
 
       - name: Package and verify recovery artifacts
