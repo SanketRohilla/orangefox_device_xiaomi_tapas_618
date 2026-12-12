@@ -121,7 +121,9 @@ TW_CUSTOM_CPU_TEMP_PATH := "/sys/class/thermal/thermal_zone7/temp"
 TW_BRIGHTNESS_PATH      := "/sys/class/backlight/panel0-backlight/brightness"
 
 # Vendor modules required for the recovery to function properly (6.18.67)
-TW_LOAD_VENDOR_MODULES += ashmem.ko xiaomi_touch.ko focaltech_fts_i2c.ko goodix_ts.ko nt36xxx-i2c.ko synaptics_tcm_ts.ko leds-qpnp-vibrator-ldo-tz.ko nopmi-chg.ko sm5602_fg.ko leds-qti-flash.ko
+TW_LOAD_VENDOR_MODULES  += "ashmem.ko xiaomi_touch.ko focaltech_fts_i2c.ko
+TW_LOAD_VENDOR_MODULES  += goodix_ts.ko nt36xxx-i2c.ko synaptics_tcm_ts.ko
+TW_LOAD_VENDOR_MODULES  += leds-qpnp-vibrator-ldo-tz.ko nopmi-chg.ko sm5602_fg.ko leds-qti-flash.ko"
 TW_LOAD_VENDOR_MODULES_EXCLUDE_GKI := true
 
 TW_BATTERY_SYSFS_WAIT_SECONDS := 6
