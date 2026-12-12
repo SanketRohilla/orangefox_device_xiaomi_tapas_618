@@ -60,14 +60,27 @@ load_touch_drivers_618() {
 
 load_touch_drivers_515() {
     slot=$(getprop ro.boot.slot_suffix)
+    [ -n "$slot" ] || slot=$(sed -n 's/.*androidboot\.slot_suffix=\([^ ]*\).*/\1/p' /proc/cmdline)
     mounted=0
+    mapped=0
     vdlkm_dir="/vendor_dlkm/lib/modules"
 
-    # Mount active slot's vendor_dlkm read-only if not already mounted
+    # Wait briefly for super block device at early on-boot before dynamic mapping
+    i=0
+    while [ ! -e /dev/block/by-name/super ] && [ "$i" -lt 15 ]; do
+        sleep 0.2
+        i=$((i + 1))
+    done
+
+    # Mount active slot's vendor_dlkm read-only, mapping it via lptools if not yet mapped
     if [ ! -d "$vdlkm_dir" ] || [ -z "$(ls -A "$vdlkm_dir" 2>/dev/null)" ]; then
-        mkdir -p /tmp/vdlkm_ts
         blk="/dev/block/mapper/vendor_dlkm${slot}"
+        if [ ! -e "$blk" ] && command -v lptools >/dev/null 2>&1; then
+            lptools map "vendor_dlkm${slot}" >/dev/null 2>&1 && mapped=1
+            sleep 0.2
+        fi
         [ -e "$blk" ] || blk="/dev/block/by-name/vendor_dlkm${slot}"
+        mkdir -p /tmp/vdlkm_ts
         if [ -e "$blk" ] && mount -o ro "$blk" /tmp/vdlkm_ts >/dev/null 2>&1; then
             vdlkm_dir="/tmp/vdlkm_ts/lib/modules"
             mounted=1
@@ -78,10 +91,13 @@ load_touch_drivers_515() {
     load_from_dir "/vendor/lib/modules"
     load_from_dir "/lib/modules"
 
-    # Unmount temporary mount so dynamic partitions stay free for OTA flashing
+    # Unmount & unmap temporary mount so dynamic partitions stay free for OTA/AK3 flashing
     if [ "$mounted" = "1" ]; then
         umount /tmp/vdlkm_ts >/dev/null 2>&1
         rmdir /tmp/vdlkm_ts >/dev/null 2>&1
+    fi
+    if [ "$mapped" = "1" ] && command -v lptools >/dev/null 2>&1; then
+        lptools unmap "vendor_dlkm${slot}" >/dev/null 2>&1 || true
     fi
 }
 

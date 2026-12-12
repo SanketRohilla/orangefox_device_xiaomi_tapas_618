@@ -788,6 +788,19 @@ static bool try_finit_module(const char* ko_path) {
     return (rc == 0 || errno == EEXIST);
 }
 
+static bool try_finit_flash_dir(const std::string& dir) {
+    static const char* dep_mods[] = {
+        "qcom-scm.ko", "qcom_scm.ko",
+        "mem-prot.ko", "mem_prot.ko",
+        "secure_buffer.ko", "mem_buf_dev.ko",
+        "leds-qti-flash.ko", "leds_qti_flash.ko",
+    };
+    for (const char* m : dep_mods) {
+        try_finit_module((dir + "/" + m).c_str());
+    }
+    return try_finit_module((dir + "/camera.ko").c_str());
+}
+
 static bool ensure_cam_flash_ready(std::string& crm_dev, std::string& flash_dev) {
     if (find_v4l_dev_by_name("video", "cam-req-mgr", crm_dev) &&
         find_v4l_dev_by_name("v4l-subdev", "cam-flash-dev", flash_dev))
@@ -795,14 +808,14 @@ static bool ensure_cam_flash_ready(std::string& crm_dev, std::string& flash_dev)
 
     bool loaded = false;
     // Prefer vendor_dlkm matching the booted kernel first, then recovery prebuilt fallbacks
-    const char* direct_paths[] = {
-        "/vendor_dlkm/lib/modules/camera.ko",
-        "/vendor/lib/modules/1.1/camera.ko",
-        "/vendor/lib/modules/camera.ko",
-        "/lib/modules/camera.ko",
+    const char* direct_dirs[] = {
+        "/vendor_dlkm/lib/modules",
+        "/vendor/lib/modules/1.1",
+        "/vendor/lib/modules",
+        "/lib/modules",
     };
-    for (const char* p : direct_paths) {
-        if (try_finit_module(p)) {
+    for (const char* d : direct_dirs) {
+        if (try_finit_flash_dir(d)) {
             loaded = true;
             break;
         }
@@ -811,14 +824,23 @@ static bool ensure_cam_flash_ready(std::string& crm_dev, std::string& flash_dev)
     if (!loaded) {
         std::string slot = android::base::GetProperty("ro.boot.slot_suffix", "");
         std::string blk = "/dev/block/mapper/vendor_dlkm" + slot;
+        bool mapped_here = false;
+        if (!TWFunc::Path_Exists(blk)) {
+            TWFunc::Exec_Cmd("lptools map vendor_dlkm" + slot + " >/dev/null 2>&1", false);
+            usleep(100000);
+            mapped_here = TWFunc::Path_Exists(blk);
+        }
         if (TWFunc::Path_Exists(blk)) {
             mkdir("/tmp/_vdlkm_fl", 0755);
             if (mount(blk.c_str(), "/tmp/_vdlkm_fl", "ext4", MS_RDONLY, nullptr) == 0 ||
                 mount(blk.c_str(), "/tmp/_vdlkm_fl", "erofs", MS_RDONLY, nullptr) == 0) {
-                loaded = try_finit_module("/tmp/_vdlkm_fl/lib/modules/camera.ko");
+                loaded = try_finit_flash_dir("/tmp/_vdlkm_fl/lib/modules");
                 umount("/tmp/_vdlkm_fl");
             }
             rmdir("/tmp/_vdlkm_fl");
+        }
+        if (mapped_here) {
+            TWFunc::Exec_Cmd("lptools unmap vendor_dlkm" + slot + " >/dev/null 2>&1", false);
         }
     }
 
@@ -1491,6 +1513,61 @@ void gr_blit(gr_surface source, int sx, int sy, int w, int h, int dx, int dy)
 \t}
 \tgl->texEnvi(gl, GGL_TEXTURE_ENV, GGL_TEXTURE_ENV_MODE, GGL_REPLACE);""",
         "truetype.cpp use fast NEON A8 text blitter",
+    )
+
+    # 10. Force-unmount /data submounts + tear down dm-default-key /dev/block/mapper/userdata
+    #     before Format Data (Wipe_Encryption / Wipe_F2FS) so wrappedkey userdata (sda19) is never busy
+    replace_once(
+        rec_dir / "partition.cpp",
+        """#ifdef TW_INCLUDE_CRYPTO
+\tif (!UnMount(true))
+\t\treturn false;
+\tif (Is_Decrypted && !Decrypted_Block_Device.empty()) {
+//\t\tif (delete_crypto_blk_dev((char*)("userdata")) != 0) {
+//\t\t\tLOGERR("Error deleting crypto block device, continuing anyway.\\n");
+//\t\t}
+\t}
+#endif""",
+        """#ifdef TW_INCLUDE_CRYPTO
+\tif (Mount_Point == "/data") {
+\t\tTWFunc::Exec_Cmd("umount -f /sdcard /storage /data/user/0 /data/user_de/0 /data/media/0 /data/media >/dev/null 2>&1", false);
+\t}
+\tif (!UnMount(true))
+\t\treturn false;
+\tif (Mount_Point == "/data" && TWFunc::Path_Exists("/dev/block/mapper/userdata")) {
+\t\tTWFunc::Exec_Cmd("umount -l /sdcard /storage /data/user/0 /data/user_de/0 /data/media/0 /data/media /data >/dev/null 2>&1", false);
+\t\tTWFunc::Exec_Cmd("dmctl delete userdata >/dev/null 2>&1 || dmsetup remove -f userdata >/dev/null 2>&1", false);
+\t\tusleep(32768);
+\t}
+#endif""",
+        "partition.cpp teardown dm-userdata in Wipe_Encryption",
+    )
+
+    replace_once(
+        rec_dir / "partition.cpp",
+        """\t// try to unbind /sdcard if it is still bind-mounted
+\t#ifdef OF_UNBIND_SDCARD_F2FS
+\t\tif (Mount_Point == "/data") {
+\t\t\tLOGINFO("OrangeFox: bind-unmounting /sdcard before f2fs data format...\\n");
+\t\t\tusleep(32768);
+\t\t\tstring nul;
+\t\t\tTWFunc::Exec_Cmd("umount -f /sdcard /data", nul);
+\t\t\tusleep(32768);
+\t\t}
+\t#endif""",
+        """\t// Always unbind /sdcard, /data/user/0, /data/media and tear down dm-userdata before make_f2fs
+\tif (Mount_Point == "/data") {
+\t\tLOGINFO("OrangeFox: unbinding /data submounts and dm-userdata before f2fs format...\\n");
+\t\tstring nul;
+\t\tTWFunc::Exec_Cmd("umount -f /sdcard /storage /data/user/0 /data/user_de/0 /data/media/0 /data/media /data >/dev/null 2>&1", nul);
+\t\tusleep(32768);
+\t\tif (TWFunc::Path_Exists("/dev/block/mapper/userdata")) {
+\t\t\tTWFunc::Exec_Cmd("umount -l /sdcard /storage /data/user/0 /data/media/0 /data /dev/block/mapper/userdata >/dev/null 2>&1", nul);
+\t\t\tTWFunc::Exec_Cmd("dmctl delete userdata >/dev/null 2>&1 || dmsetup remove -f userdata >/dev/null 2>&1", nul);
+\t\t\tusleep(32768);
+\t\t}
+\t}""",
+        "partition.cpp force teardown dm-userdata before make_f2fs",
     )
 
     print("All OrangeFox source patches applied cleanly.")
