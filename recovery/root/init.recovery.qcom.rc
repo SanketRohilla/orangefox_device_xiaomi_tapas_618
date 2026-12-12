@@ -23,8 +23,9 @@ on init
 on fs
     wait /dev/block/platform/soc/${ro.boot.bootdevice}
     symlink /dev/block/platform/soc/${ro.boot.bootdevice} /dev/block/bootdevice
-
-on fs
+    mkdir /metadata 0755 root root
+    mount f2fs /dev/block/bootdevice/by-name/metadata /metadata noatime nosuid nodev discard
+    mkdir /metadata/ota 0755 root root
     chmod 0660 /dev/qseecom
     chown system drmrpc /dev/qseecom
     chmod 0664 /dev/ion
@@ -32,6 +33,9 @@ on fs
     install_keyring
 
 on boot
+    mkdir /vendor/lib64/hw 0755 root root
+    symlink /system/lib64/hw/android.hardware.boot@1.0-impl-1.2-qti.so /vendor/lib64/hw/android.hardware.boot@1.0-impl-1.2-qti.so
+    start boot-hal-1-2
     start unified-script
     setprop sys.usb.config adb
     write /sys/devices/system/cpu/cpufreq/policy0/scaling_governor performance
