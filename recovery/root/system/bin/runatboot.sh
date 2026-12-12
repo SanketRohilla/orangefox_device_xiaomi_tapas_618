@@ -19,25 +19,59 @@
 #       Please maintain this if you use this script or any part of it
 #
 
+load_with_params() {
+    dir="$1"
+    ko="$2"
+    [ -f "$ko" ] || return 1
+    name=$(basename "$ko" .ko)
+    mod_norm=$(echo "$name" | tr '-' '_')
+    if grep -qw "^${mod_norm}" /proc/modules; then
+        return 0
+    fi
+
+    # Extract any `<module>.<param>=<val>` arguments from /proc/cmdline (e.g. focaltech_ts_i2c.tpsensor=focaltech_ts)
+    params=""
+    for tok in $(cat /proc/cmdline 2>/dev/null); do
+        case "$tok" in
+            "${name}."*)
+                params="$params ${tok#${name}.}"
+                ;;
+            "${mod_norm}."*)
+                params="$params ${tok#${mod_norm}.}"
+                ;;
+        esac
+    done
+
+    modprobe -d "$dir" "$name" >/dev/null 2>&1 || insmod "$ko" $params >/dev/null 2>&1
+}
+
 load_from_dir() {
     dir="$1"
     [ -d "$dir" ] || return 1
 
-    # Load shared Xiaomi touch framework first if present
-    if ! grep -qw "^xiaomi_touch" /proc/modules; then
-        modprobe -d "$dir" xiaomi_touch >/dev/null 2>&1 || \
-            { [ -f "$dir/xiaomi_touch.ko" ] && insmod "$dir/xiaomi_touch.ko" >/dev/null 2>&1; }
-    fi
+    # Load shared 5.15 touch framework & display/charger notifier dependencies first
+    for dep in panel_event_notifier qcom-pmic-voter xm_adapter_class nopmi-chg \
+               xiaomi_touch_game xiaomi_touch lct_tp; do
+        dep_norm=$(echo "$dep" | tr '-' '_')
+        if ! grep -qw "^${dep_norm}" /proc/modules; then
+            if [ -f "$dir/${dep}.ko" ]; then
+                load_with_params "$dir" "$dir/${dep}.ko"
+            elif [ -f "$dir/${dep_norm}.ko" ]; then
+                load_with_params "$dir" "$dir/${dep_norm}.ko"
+            else
+                modprobe -d "$dir" "$dep" >/dev/null 2>&1 || true
+            fi
+        fi
+    done
 
     # Load any FocalTech, Goodix, Novatek, or Synaptics touch driver in the directory
-    for ko in "$dir"/*focaltech*.ko "$dir"/*fts*.ko "$dir"/*goodix*.ko \
-              "$dir"/*nt36*.ko "$dir"/*synaptics*.ko "$dir"/*touch*.ko; do
+    for ko in "$dir"/*focaltech*.ko "$dir"/*fts*.ko "$dir"/*goodix*ts*.ko \
+              "$dir"/*goodix*.ko "$dir"/*nt36*.ko "$dir"/*synaptics*.ko "$dir"/*touch*.ko; do
         [ -f "$ko" ] || continue
-        name=$(basename "$ko" .ko)
-        mod_norm=$(echo "$name" | tr '-' '_')
-        if ! grep -qw "^${mod_norm}" /proc/modules; then
-            modprobe -d "$dir" "$name" >/dev/null 2>&1 || insmod "$ko" >/dev/null 2>&1
-        fi
+        case "$(basename "$ko")" in
+            *goodix_fp*) continue ;;
+        esac
+        load_with_params "$dir" "$ko"
     done
 }
 
@@ -61,6 +95,7 @@ load_touch_drivers_618() {
 load_touch_drivers_515() {
     slot=$(getprop ro.boot.slot_suffix)
     [ -n "$slot" ] || slot=$(sed -n 's/.*androidboot\.slot_suffix=\([^ ]*\).*/\1/p' /proc/cmdline)
+    [ -n "$slot" ] || slot=$(sed -n 's/.*androidboot\.slot_suffix *= *"\([^"]*\)".*/\1/p' /proc/bootconfig 2>/dev/null | head -n1)
     mounted=0
     mapped=0
     vdlkm_dir="/vendor_dlkm/lib/modules"
