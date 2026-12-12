@@ -138,7 +138,20 @@ jobs:
           sudo chmod 600 /opt/swapfile
           sudo mkswap /opt/swapfile
           sudo swapon /opt/swapfile
-          sudo sysctl -w vm.swappiness=30 || true
+          # zram (compressed RAM, no disk IO) first, disk swap second
+          if sudo modprobe zram 2>/dev/null && [ -e /sys/block/zram0 ]; then
+            echo zstd | sudo tee /sys/block/zram0/comp_algorithm >/dev/null || true
+            echo 8G | sudo tee /sys/block/zram0/disksize >/dev/null || true
+            if sudo mkswap /dev/zram0 && sudo swapon -p 100 /dev/zram0; then
+              echo "zram swap enabled"
+            else
+              echo "zram setup failed, continuing with disk swap only"
+            fi
+          else
+            echo "zram not available, continuing with disk swap only"
+          fi
+          sudo sysctl -w vm.swappiness=100 || true
+          sudo sysctl -w vm.min_free_kbytes=524288 || true
           free -h
           swapon --show
           df -h / /mnt
@@ -198,6 +211,15 @@ jobs:
               MEM_MB=$(free -m | awk '/Mem:/{print $7}')
               SWAP_MB=$(free -m | awk '/Swap:/{print $4}')
               echo "[MON $(date -u +%H:%M:%S)] /=${ROOT_MB}MB mem_avail=${MEM_MB}MB swap_free=${SWAP_MB}MB"
+              ps -eo rss,comm --sort=-rss | head -n 4 | awk 'NR>1{printf "   top: %d MB %s\n", $1/1024, $2}' || true
+              SB=$(pgrep -n soong_build || true)
+              if [ -n "$SB" ]; then
+                tr '\0' '\n' < /proc/$SB/environ 2>/dev/null | grep -E '^(GOMEMLIMIT|GOGC)=' | sed 's/^/   soong_build env: /' || true
+              fi
+              if [ -r /sys/fs/cgroup/ofoxbuild/memory.events ]; then
+                grep -E '^(high|max|oom_kill) ' /sys/fs/cgroup/ofoxbuild/memory.events | tr '\n' ' ' | sed 's/^/   cgroup: /' || true
+                echo
+              fi
               if [ "${ROOT_MB:-99999}" -lt 2500 ]; then
                 echo "::error::Root disk below 2.5 GB (${ROOT_MB}MB free) - aborting cleanly so logs upload!"
                 pkill -9 -f "soong_ui|ninja|clang|ld\.lld" || true
@@ -207,6 +229,20 @@ jobs:
           ) &
           MON_PID=$!
           trap "kill $MON_PID 2>/dev/null || true" EXIT
+
+          CG=/sys/fs/cgroup/ofoxbuild
+          if [ "$(stat -fc %T /sys/fs/cgroup 2>/dev/null)" = "cgroup2fs" ] \
+             && sudo mkdir -p "$CG" \
+             && grep -qw memory /sys/fs/cgroup/cgroup.controllers \
+             && { echo "+memory" | sudo tee /sys/fs/cgroup/cgroup.subtree_control >/dev/null 2>&1 || true; } \
+             && [ -e "$CG/memory.max" ] \
+             && echo 10G | sudo tee "$CG/memory.high" >/dev/null \
+             && echo 12G | sudo tee "$CG/memory.max" >/dev/null \
+             && echo $$ | sudo tee "$CG/cgroup.procs" >/dev/null; then
+            echo "Build shell moved into memory cgroup (high=10G, max=12G)"
+          else
+            echo "::warning::could not create memory cgroup; building without a memory cap"
+          fi
 
           m -j2 recoveryimage
           df -h / /mnt
