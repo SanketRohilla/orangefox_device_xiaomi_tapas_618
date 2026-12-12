@@ -1516,7 +1516,33 @@ void gr_blit(gr_surface source, int sx, int sy, int w, int h, int dx, int dy)
     )
 
     # 10. Force-unmount /data submounts + tear down dm-default-key /dev/block/mapper/userdata
-    #     before Format Data (Wipe_Encryption / Wipe_F2FS) so wrappedkey userdata (sda19) is never busy
+    #     before Format Data (Wipe_Encryption / Wipe_F2FS) so wrappedkey userdata (sda19) is never busy,
+    #     and guard Unmap_Super_Devices against already-unmapped dynamic partitions after super.img flash.
+    replace_once(
+        rec_dir / "partition.cpp",
+        """#include <zlib.h>
+#include <sstream>""",
+        """#include <zlib.h>
+#include <sstream>
+#include <sys/ioctl.h>
+#include <linux/dm-ioctl.h>
+
+static void ofox_remove_dm_device(const char* name) {
+\tint fd = open("/dev/device-mapper", O_RDWR | O_CLOEXEC);
+\tif (fd < 0) fd = open("/dev/mapper/control", O_RDWR | O_CLOEXEC);
+\tif (fd < 0) return;
+\tstruct dm_ioctl dm = {};
+\tdm.version[0] = DM_VERSION_MAJOR;
+\tdm.version[1] = DM_VERSION_MINOR;
+\tdm.version[2] = DM_VERSION_PATCHLEVEL;
+\tdm.data_size = sizeof(dm);
+\tsnprintf(dm.name, sizeof(dm.name), "%s", name);
+\tioctl(fd, DM_DEV_REMOVE, &dm);
+\tclose(fd);
+}""",
+        "partition.cpp add DM_DEV_REMOVE ioctl helper",
+    )
+
     replace_once(
         rec_dir / "partition.cpp",
         """#ifdef TW_INCLUDE_CRYPTO
@@ -1536,7 +1562,7 @@ void gr_blit(gr_surface source, int sx, int sy, int w, int h, int dx, int dy)
 \t\treturn false;
 \tif (Mount_Point == "/data" && TWFunc::Path_Exists("/dev/block/mapper/userdata")) {
 \t\tTWFunc::Exec_Cmd("umount -l /sdcard /storage /data/user/0 /data/user_de/0 /data/media/0 /data/media /data >/dev/null 2>&1", false);
-\t\tTWFunc::Exec_Cmd("dmctl delete userdata >/dev/null 2>&1 || dmsetup remove -f userdata >/dev/null 2>&1", false);
+\t\tofox_remove_dm_device("userdata");
 \t\tusleep(32768);
 \t}
 #endif""",
@@ -1563,11 +1589,28 @@ void gr_blit(gr_surface source, int sx, int sy, int w, int h, int dx, int dy)
 \t\tusleep(32768);
 \t\tif (TWFunc::Path_Exists("/dev/block/mapper/userdata")) {
 \t\t\tTWFunc::Exec_Cmd("umount -l /sdcard /storage /data/user/0 /data/media/0 /data /dev/block/mapper/userdata >/dev/null 2>&1", nul);
-\t\t\tTWFunc::Exec_Cmd("dmctl delete userdata >/dev/null 2>&1 || dmsetup remove -f userdata >/dev/null 2>&1", nul);
+\t\t\tofox_remove_dm_device("userdata");
 \t\t\tusleep(32768);
 \t\t}
 \t}""",
         "partition.cpp force teardown dm-userdata before make_f2fs",
+    )
+
+    replace_once(
+        rec_dir / "partitionmanager.cpp",
+        """\t\t\t(*iter)->UnMount(false);
+\t\t\tLOGINFO("removing dynamic partition: %s\\n", blk_device_partition.c_str());
+\t\t\tdestroyed = DestroyLogicalPartition(blk_device_partition);""",
+        """\t\t\t(*iter)->UnMount(false);
+\t\t\tstruct stat part_st;
+\t\t\tstd::string part_mapper_path = "/dev/block/mapper/" + blk_device_partition;
+\t\t\tif (lstat(part_mapper_path.c_str(), &part_st) == 0) {
+\t\t\t\tLOGINFO("removing dynamic partition: %s\\n", blk_device_partition.c_str());
+\t\t\t\tdestroyed = DestroyLogicalPartition(blk_device_partition);
+\t\t\t} else {
+\t\t\t\tdestroyed = true;
+\t\t\t}""",
+        "partitionmanager.cpp skip already-unmapped dynamic partitions in Unmap_Super_Devices",
     )
 
     print("All OrangeFox source patches applied cleanly.")
