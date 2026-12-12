@@ -24,8 +24,9 @@ on fs
     wait /dev/block/platform/soc/${ro.boot.bootdevice}
     symlink /dev/block/platform/soc/${ro.boot.bootdevice} /dev/block/bootdevice
     mkdir /metadata 0755 root root
+    wait /dev/block/bootdevice/by-name/metadata 5
     mount f2fs /dev/block/bootdevice/by-name/metadata /metadata noatime nosuid nodev discard
-    mkdir /metadata/ota 0755 root root
+    mkdir /metadata/ota 0700 root system
     chmod 0660 /dev/qseecom
     chown system drmrpc /dev/qseecom
     chmod 0664 /dev/ion

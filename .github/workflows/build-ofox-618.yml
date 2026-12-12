@@ -92,7 +92,20 @@ jobs:
           set -euxo pipefail
           git clone --depth=1 https://gitlab.com/OrangeFox/sync.git /tmp/ofox_sync
           cd /tmp/ofox_sync
-          bash ./orangefox_sync.sh --branch "${{ env.FOX_BRANCH_NUM }}" --path "${{ steps.paths.outputs.FOX_DIR }}"
+          git config --global http.version HTTP/1.1
+          git config --global http.postBuffer 524288000
+          git config --global http.lowSpeedLimit 1000
+          git config --global http.lowSpeedTime 300
+          for attempt in 1 2 3; do
+            echo "=== OrangeFox sync attempt ${attempt}/3 ==="
+            if bash ./orangefox_sync.sh --branch "${{ env.FOX_BRANCH_NUM }}" --path "${{ steps.paths.outputs.FOX_DIR }}"; then
+              break
+            fi
+            [ "$attempt" -eq 3 ] && false
+            echo "Sync dropped; resuming with -j2..."
+            [ -d "${{ steps.paths.outputs.FOX_DIR }}/.repo" ] && (cd "${{ steps.paths.outputs.FOX_DIR }}" && repo sync -c --no-clone-bundle --no-tags --force-sync -j2) || true
+            sleep 10
+          done
           rm -rf "${{ steps.paths.outputs.FOX_DIR }}/.repo" /tmp/ofox_sync
 
           # Patch soong_ui so GOMEMLIMIT & GOGC survive `env -i` into soong_build
