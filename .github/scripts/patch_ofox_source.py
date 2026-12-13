@@ -1055,7 +1055,12 @@ int GUIAction::flashlightImpl(std::string arg __unused)
 \t\t\t}""",
         """\t\t\t} else {
 \t\t\t\tbool want_on = (fl_used != "1");
-\t\t\t\tif (ktd2691_set_torch(want_on)) {
+\t\t\t\tbool ok = ktd2691_set_torch(want_on);
+\t\t\t\tif (!ok && want_on) {
+\t\t\t\t\tusleep(300000);
+\t\t\t\t\tok = ktd2691_set_torch(true);
+\t\t\t\t}
+\t\t\t\tif (ok) {
 \t\t\t\t\tDataManager::SetValue("of_flash_on", want_on ? "1" : "0");
 \t\t\t\t\treturn 0;
 \t\t\t\t}

@@ -107,32 +107,42 @@ load_touch_drivers_515() {
         i=$((i + 1))
     done
 
-    # Mount active slot's vendor_dlkm read-only, mapping it via lptools if not yet mapped
-    if [ ! -d "$vdlkm_dir" ] || [ -z "$(ls -A "$vdlkm_dir" 2>/dev/null)" ]; then
-        blk="/dev/block/mapper/vendor_dlkm${slot}"
-        if [ ! -e "$blk" ] && command -v lptools >/dev/null 2>&1; then
-            lptools map "vendor_dlkm${slot}" >/dev/null 2>&1 && mapped=1
-            sleep 0.2
-        fi
-        [ -e "$blk" ] || blk="/dev/block/by-name/vendor_dlkm${slot}"
-        mkdir -p /tmp/vdlkm_ts
-        if [ -e "$blk" ] && mount -o ro "$blk" /tmp/vdlkm_ts >/dev/null 2>&1; then
-            vdlkm_dir="/tmp/vdlkm_ts/lib/modules"
-            mounted=1
-        fi
-    fi
+    for d in /vendor_dlkm/lib/modules /vendor/lib/modules /lib/modules; do
+        [ -d "$d" ] && load_from_dir "$d"
+    done
 
-    load_from_dir "$vdlkm_dir"
-    load_from_dir "/vendor/lib/modules"
-    load_from_dir "/lib/modules"
-
-    # Unmount & unmap temporary mount so dynamic partitions stay free for OTA/AK3 flashing
-    if [ "$mounted" = "1" ]; then
-        umount /tmp/vdlkm_ts >/dev/null 2>&1
-        rmdir /tmp/vdlkm_ts >/dev/null 2>&1
-    fi
-    if [ "$mapped" = "1" ] && command -v lptools >/dev/null 2>&1; then
-        lptools unmap "vendor_dlkm${slot}" >/dev/null 2>&1 || true
+    # Load from active vendor_dlkm, or fall back to sibling slot's vendor_dlkm / vendor modules
+    # if the active ROM keeps modules in _a or inside /vendor/lib/modules
+    if ! grep -qiE "fts_ts|goodix_ts|nt36|synaptics" /proc/bus/input/devices 2>/dev/null; then
+        try_slots="$slot"
+        [ "$slot" != "_a" ] && try_slots="$try_slots _a"
+        [ "$slot" != "_b" ] && try_slots="$try_slots _b"
+        for try_s in $try_slots; do
+            for part_prefix in vendor_dlkm vendor; do
+                part="${part_prefix}${try_s}"
+                blk="/dev/block/mapper/${part}"
+                mapped_here=0
+                if [ ! -e "$blk" ] && command -v lptools >/dev/null 2>&1; then
+                    lptools map "$part" >/dev/null 2>&1 && mapped_here=1
+                    sleep 0.2
+                fi
+                [ -e "$blk" ] || blk="/dev/block/by-name/${part}"
+                mkdir -p /tmp/vdlkm_ts
+                if [ -e "$blk" ] && mount -o ro "$blk" /tmp/vdlkm_ts >/dev/null 2>&1; then
+                    for sub in lib/modules lib/modules/1.1; do
+                        [ -d "/tmp/vdlkm_ts/$sub" ] && load_from_dir "/tmp/vdlkm_ts/$sub"
+                    done
+                    umount /tmp/vdlkm_ts >/dev/null 2>&1
+                fi
+                rmdir /tmp/vdlkm_ts >/dev/null 2>&1
+                if [ "$mapped_here" = "1" ] && command -v lptools >/dev/null 2>&1; then
+                    lptools unmap "$part" >/dev/null 2>&1 || true
+                fi
+                if grep -qiE "fts_ts|goodix_ts|nt36|synaptics" /proc/bus/input/devices 2>/dev/null; then
+                    break 2
+                fi
+            done
+        done
     fi
 }
 
