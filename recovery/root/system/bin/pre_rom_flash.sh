@@ -41,6 +41,12 @@ do_prep() {
                 LOGMSG "Creating $directory ...";
                 mkdir -p "$directory";
         fi
+
+        if [ ! -d "${directory:?}/snapshots" ]; then
+                LOGMSG "Creating ${directory:?}/snapshots ...";
+                mkdir -p "${directory:?}/snapshots";
+                chmod 700 "${directory:?}/snapshots";
+        fi
 }
 
 backup_fox() {
