@@ -77,7 +77,7 @@ load_from_dir() {
 
 load_touch_drivers_618() {
     paths="/lib/modules /vendor/lib/modules/1.1 /vendor/lib/modules/6.18-gki /vendor_dlkm/lib/modules"
-    modules="ashmem xiaomi_touch focaltech_fts_i2c goodix_ts nt36xxx-i2c synaptics_tcm_ts leds-qpnp-vibrator-ldo-tz adsp_loader_dlkm"
+    modules="ashmem panel_event_notifier xiaomi_touch focaltech_fts_i2c goodix_ts_9896 goodix_ts nt36xxx-i2c synaptics_tcm_ts leds-qpnp-vibrator-ldo-tz adsp_loader_dlkm"
 
     for module in $modules; do
         mod_norm=$(echo "$module" | tr '-' '_')
